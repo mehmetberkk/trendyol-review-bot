@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Trendyol Yorum RAG Asistanı</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col">
+  <header class="bg-white border-b border-slate-200 px-4 py-3 shadow-sm">
+    <div class="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-lg font-bold text-orange-600">Trendyol Yorum Analiz Asistanı</h1>
+        <p class="text-xs text-slate-500">Yalnızca indekslenmiş gerçek müşteri yorumlarına dayalı Türkçe yanıtlar</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <span id="statsBadge" class="text-xs bg-slate-100 text-slate-700 px-2.5 py-1 rounded-full border border-slate-200">
+          Yükleniyor...
+        </span>
+        <a href="/docs" class="text-xs text-orange-600 hover:underline font-medium">API Docs</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-4xl w-full mx-auto p-4 flex flex-col gap-4">
+    <div id="errorBanner" class="hidden bg-red-50 border border-red-200 text-red-800 rounded-lg p-3 text-sm">
+      <div class="font-semibold" id="errorTitle"></div>
+      <div class="mt-0.5" id="errorDetail"></div>
+      <ul id="errorParams" class="mt-1 list-disc list-inside text-xs text-red-700"></ul>
+    </div>
+
+    <section class="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2 flex-1 min-w-[220px]">
+        <label for="productSelect" class="text-sm font-medium text-slate-700 whitespace-nowrap">Ürün Filtresi:</label>
+        <select id="productSelect" class="w-full text-sm border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-orange-500">
+          <option value="">Tüm İndekslenmiş Ürünler</option>
+        </select>
+      </div>
+      <button id="refreshStatsBtn" type="button" class="text-xs px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700">
+        İstatistikleri Yenile
+      </button>
+    </section>
+
+    <section class="flex flex-wrap gap-2" id="sampleChips">
+      <button type="button" class="sample-chip text-xs bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded-full px-3 py-1 transition">
+        Kumaş kalitesi ve dikişleri nasıl?
+      </button>
+      <button type="button" class="sample-chip text-xs bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded-full px-3 py-1 transition">
+        Kalıbı dar mı yoksa tam beden mi?
+      </button>
+      <button type="button" class="sample-chip text-xs bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded-full px-3 py-1 transition">
+        Kargo ve paketleme hakkında yorumlar neler?
+      </button>
+      <button type="button" class="sample-chip text-xs bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded-full px-3 py-1 transition">
+        En sık belirtilen olumsuz yönler neler?
+      </button>
+    </section>
+
+    <section id="chatMessages" class="flex-1 bg-white border border-slate-200 rounded-xl p-4 overflow-y-auto space-y-4 min-h-[340px] max-h-[58vh]">
+      <div class="text-sm text-slate-500 text-center py-8">
+        Ürün yorumları hakkında Türkçe bir soru sorun. Yanıtlar yalnızca bulunan yorum kaynaklarıyla üretilir.
+      </div>
+    </section>
+
+    <div id="loadingBar" class="hidden items-center gap-2 text-sm text-slate-600 px-1">
+      <span class="inline-block w-4 h-4 border-2 border-orange-500 border-t-transparent rounded-full animate-spin"></span>
+      <span>Yorumlar taranıyor ve yanıt hazırlanıyor...</span>
+    </div>
+
+    <form id="chatForm" class="flex gap-2">
+      <input
+        id="questionInput"
+        type="text"
+        minlength="3"
+        maxlength="500"
+        required
+        placeholder="Örn: Bu ürünün kumaş kalitesi ve kalıbı hakkında kullanıcılar ne diyor?"
+        class="flex-1 bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
+      />
+      <button
+        id="submitBtn"
+        type="submit"
+        class="bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white font-medium text-sm px-5 py-2.5 rounded-xl transition"
+      >
+        Sor
+      </button>
+    </form>
+  </main>
+
+  <script>
+    const chatMessages = document.getElementById("chatMessages");
+    const chatForm = document.getElementById("chatForm");
+    const questionInput = document.getElementById("questionInput");
+    const productSelect = document.getElementById("productSelect");
+    const statsBadge = document.getElementById("statsBadge");
+    const loadingBar = document.getElementById("loadingBar");
+    const submitBtn = document.getElementById("submitBtn");
+    const errorBanner = document.getElementById("errorBanner");
+    const errorTitle = document.getElementById("errorTitle");
+    const errorDetail = document.getElementById("errorDetail");
+    const errorParams = document.getElementById("errorParams");
+    const refreshStatsBtn = document.getElementById("refreshStatsBtn");
+
+    let hasMessages = false;
+
+    function clearError() {
+      errorBanner.classList.add("hidden");
+      errorTitle.textContent = "";
+      errorDetail.textContent = "";
+      errorParams.innerHTML = "";
+    }
+
+    function showProblemError(problem) {
+      errorTitle.textContent = `${problem.status || "Hata"} — ${problem.title || "İstek Başarısız"}`;
+      errorDetail.textContent = problem.detail || "Beklenmeyen bir hata oluştu.";
+      errorParams.innerHTML = "";
+      if (Array.isArray(problem.invalidParams)) {
+        for (const param of problem.invalidParams) {
+          const li = document.createElement("li");
+          li.textContent = `${param.name}: ${param.reason}`;
+          errorParams.appendChild(li);
+        }
+      }
+      errorBanner.classList.remove("hidden");
+    }
+
+    async function loadStats() {
+      try {
+        const res = await fetch("/api/v1/stats");
+        const data = await res.json();
+        if (!res.ok) {
+          showProblemError(data);
+          return;
+        }
+        statsBadge.textContent = `${data.total_reviews} yorum · ${data.total_chunks} parça`;
+        const current = productSelect.value;
+        productSelect.innerHTML = '<option value="">Tüm İndekslenmiş Ürünler</option>';
+        for (const p of data.products || []) {
+          const opt = document.createElement("option");
+          opt.value = p.product_id;
+          opt.textContent = `${p.product_name} (${p.chunk_count} parça)`;
+          productSelect.appendChild(opt);
+        }
+        productSelect.value = current;
+      } catch (err) {
+        statsBadge.textContent = "İstatistik alınamadı";
+      }
+    }
+
+    function renderStars(rating) {
+      const safeRating = Math.max(1, Math.min(5, Number(rating) || 0));
+      return "★".repeat(safeRating) + "☆".repeat(5 - safeRating);
+    }
+
+    function appendUserMessage(text) {
+      if (!hasMessages) {
+        chatMessages.innerHTML = "";
+        hasMessages = true;
+      }
+      const wrapper = document.createElement("div");
+      wrapper.className = "flex justify-end";
+      const bubble = document.createElement("div");
+      bubble.className = "bg-orange-600 text-white text-sm rounded-2xl rounded-br-sm px-4 py-2.5 max-w-[80%]";
+      bubble.textContent = text;
+      wrapper.appendChild(bubble);
+      chatMessages.appendChild(wrapper);
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+
+    function appendAssistantMessage(data) {
+      const wrapper = document.createElement("div");
+      wrapper.className = "flex flex-col items-start gap-2 max-w-[90%]";
+
+      const bubble = document.createElement("div");
+      bubble.className = "bg-slate-100 border border-slate-200 text-slate-900 text-sm rounded-2xl rounded-bl-sm px-4 py-3 space-y-2";
+
+      const badge = document.createElement("div");
+      badge.className = data.sufficient_evidence
+        ? "inline-block text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800"
+        : "inline-block text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-100 text-amber-800";
+      badge.textContent = data.sufficient_evidence
+        ? `Kanıta Dayalı Yanıt (${data.citations.length} kaynak · ${Math.round(data.latency_ms)} ms)`
+        : `Yetersiz Kanıt (${data.retrieved_count} parça incelendi)`;
+
+      const answerEl = document.createElement("p");
+      answerEl.className = "whitespace-pre-wrap leading-relaxed";
+      answerEl.textContent = data.answer;
+
+      bubble.appendChild(badge);
+      bubble.appendChild(answerEl);
+
+      if (Array.isArray(data.citations) && data.citations.length > 0) {
+        const details = document.createElement("details");
+        details.className = "pt-1";
+        const summary = document.createElement("summary");
+        summary.className = "cursor-pointer text-xs font-semibold text-orange-700 hover:underline";
+        summary.textContent = `Kaynak Yorumları Göster (${data.citations.length})`;
+        details.appendChild(summary);
+
+        const list = document.createElement("div");
+        list.className = "mt-2 space-y-2";
+        for (const c of data.citations) {
+          const card = document.createElement("div");
+          card.className = "bg-white border border-slate-200 rounded-lg p-2.5 text-xs space-y-1";
+
+          const header = document.createElement("div");
+          header.className = "flex items-center justify-between text-slate-600";
+
+          const stars = document.createElement("span");
+          stars.className = "text-amber-500 font-semibold";
+          stars.textContent = `${renderStars(c.rating)} (${c.rating}/5)`;
+
+          const meta = document.createElement("span");
+          meta.textContent = `review_id: ${c.review_id} · skor: ${Number(c.score).toFixed(2)}`;
+
+          const snippet = document.createElement("p");
+          snippet.className = "text-slate-800";
+          snippet.textContent = c.snippet;
+
+          header.appendChild(stars);
+          header.appendChild(meta);
+          card.appendChild(header);
+          card.appendChild(snippet);
+          list.appendChild(card);
+        }
+        details.appendChild(list);
+        bubble.appendChild(details);
+      }
+
+      wrapper.appendChild(bubble);
+      chatMessages.appendChild(wrapper);
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+
+    async function sendQuestion(question) {
+      clearError();
+      appendUserMessage(question);
+      loadingBar.classList.remove("hidden");
+      loadingBar.classList.add("flex");
+      submitBtn.disabled = true;
+
+      try {
+        const payload = {
+          question,
+          product_id: productSelect.value || null,
+          top_k: 5,
+        };
+        const res = await fetch("/api/v1/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showProblemError(data);
+          return;
+        }
+        appendAssistantMessage(data);
+      } catch (err) {
+        showProblemError({ status: 503, title: "Bağlantı Hatası", detail: "Sunucuya ulaşılamadı." });
+      } finally {
+        loadingBar.classList.add("hidden");
+        loadingBar.classList.remove("flex");
+        submitBtn.disabled = false;
+      }
+    }
+
+    chatForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const q = questionInput.value.trim();
+      if (!q) return;
+      questionInput.value = "";
+      await sendQuestion(q);
+    });
+
+    for (const chip of document.querySelectorAll(".sample-chip")) {
+      chip.addEventListener("click", () => {
+        questionInput.value = chip.textContent.trim();
+        questionInput.focus();
+      });
+    }
+
+    refreshStatsBtn.addEventListener("click", loadStats);
+    loadStats();
+  </script>
+</body>
+</html>
